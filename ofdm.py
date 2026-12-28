@@ -27,10 +27,13 @@ import sys
 if sys.platform == "emscripten" or "pyodide" in sys.modules:
     import piplite
     await piplite.install(["ipywidgets"])
+import functools
 import warnings
 import numpy as np
 import matplotlib.pyplot as plt
-from ipywidgets import interact, FloatSlider, IntSlider, Dropdown, Checkbox
+from ipywidgets import (interact, interactive_output, FloatSlider, IntSlider, Dropdown, Checkbox,
+                        HBox, VBox, Label, Layout)
+from IPython.display import display
 
 
 def finish(fig):
@@ -39,6 +42,13 @@ def finish(fig):
         plt.close(fig)
     else:
         plt.show()
+
+
+def _noreturn(f):
+    """Wrap a plot function for interact(): same signature, but returns None so no return value is printed."""
+    def wrapper(*args, **kwargs):
+        f(*args, **kwargs)
+    return functools.wraps(f)(wrapper)
 
 
 def spectrum(x, fs):
@@ -133,8 +143,7 @@ def run_link(n_fft=64, M=4, snr_db=None, n_cp=0, channel=(1.0,), equalize=False,
     return dict(bits=bits, tx=tx, rx_symbols=rx_symbols, bits_hat=bits_hat, ber=ber, evm=evm)
 
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 rng = np.random.default_rng(0)
 assert set(qam_alphabet(4)) == {1 + 1j, 1 - 1j, -1 + 1j, -1 - 1j}
 for M in (4, 16, 64):
@@ -144,34 +153,43 @@ X = rng.standard_normal((3, 64)) + 1j * rng.standard_normal((3, 64))
 np.testing.assert_allclose(ofdm_rx(ofdm_tx(X, 16), 64, 16), X, atol=1e-12)
 f, S = spectrum(np.ones(100), 100.0)
 assert np.isclose(np.abs(S).max(), 1.0) and np.isclose(f[np.abs(S).argmax()], 0.0)
-print("All helper checks passed.")
 
 # %% [markdown]
 # ## 1. Why OFDM? The problem with short pulses
 #
-# A digital signal is a train of pulses, one per symbol. Below, 8 symbols with 4 amplitude levels (4-PAM) are sent as rectangles of length $T$ seconds.
+# A digital signal is a train of pulses, one per symbol. Below, 8 symbols are sent as rectangles of length $T$ seconds using classic 4-PAM (pulse-amplitude modulation):
+# every pulse takes one of the four levels $+3, +1, -1, -3$ and so carries 2 bits (Gray-coded: neighbouring levels differ in one bit).
+# Multi-level PAM like 4-PAM is used in Ethernet PHYs, for example in automotive and gigabit copper Ethernet.
 # The shorter $T$ is, the more symbols we send per second. What does that cost? To answer, we need to look at the signal in frequency.
 
 # %%
 def plot_pam(T=1.0):
-    rng = np.random.default_rng(0)
-    levels = np.array([-3, -1, 1, 3])
-    s = levels[rng.integers(0, 4, 8)]
+    levels = np.array([3, 1, -1, -3])
+    bits = ("10", "11", "01", "00")
+    s = np.array([3, 1, -1, -3, 1, 3, -3, -1])
     edges = T * np.arange(9)
     fig, ax = plt.subplots(figsize=(9, 3.5), constrained_layout=True)
+    for lv in levels:
+        ax.axhline(lv, color="gray", linestyle=":", linewidth=1)
     ax.step(edges, np.append(s, s[-1]), where="post")
-    ax.annotate("", xy=(edges[1], 3.6), xytext=(edges[0], 3.6),
+    for x0, v in zip(edges[:-1], s):
+        ax.text(x0 + T / 2, v + 0.3, bits[int(np.flatnonzero(levels == v)[0])],
+                ha="center", va="bottom", fontsize=9)
+    ax.annotate("", xy=(edges[1], 4.3), xytext=(edges[0], 4.3),
                 arrowprops=dict(arrowstyle="<->"))
-    ax.text(T / 2, 3.8, "$T$", ha="center")
-    ax.set_ylim(-4, 4.6)
+    ax.text(T / 2, 4.5, "$T$", ha="center")
+    ax.set_xlim(0, edges[-1])
+    ax.set_ylim(-4, 5.2)
+    ax.set_yticks(levels)
+    ax.set_yticklabels(["+3", "+1", "-1", "-3"])
     ax.set_xlabel("time (s)")
     ax.set_ylabel("amplitude (V)")
-    ax.set_title(f"8 rectangular pulses, T = {T:g} s")
-    ax.grid(True)
+    ax.set_title(f"4-PAM: 8 rectangular pulses with levels +3, +1, -1, -3 (2 bits each), T = {T:g} s")
+    ax.grid(True, axis="x")
     finish(fig)
 
 
-plot_pam()
+_ = plot_pam()
 
 # %% [markdown]
 # Any signal is a sum of sinusoids, and the **spectrum** is the list of those sinusoids with their amplitudes.
@@ -202,10 +220,10 @@ def plot_fourier_sum(n_terms=5):
     finish(fig)
 
 
-plot_fourier_sum()
+_ = plot_fourier_sum()
 
 # %% tags=["interactive"]
-_ = interact(plot_fourier_sum,
+_ = interact(_noreturn(plot_fourier_sum),
              n_terms=IntSlider(value=5, min=1, max=25, step=1, continuous_update=False, description="n_terms"))
 
 # %% [markdown]
@@ -245,14 +263,13 @@ def plot_rect_spectrum(T=1.0):
     finish(fig)
 
 
-plot_rect_spectrum()
+_ = plot_rect_spectrum()
 
 # %% tags=["interactive"]
-_ = interact(plot_rect_spectrum,
+_ = interact(_noreturn(plot_rect_spectrum),
              T=FloatSlider(value=1.0, min=0.2, max=2.0, step=0.1, continuous_update=False, description="T (s)"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 fs, n = 100.0, 2**14
 t = (np.arange(n) - n // 2) / fs
 x = np.where(np.abs(t) < 0.5 - 1e-9, 1.0, np.where(np.abs(t) <= 0.5 + 1e-9, 0.5, 0.0))
@@ -260,7 +277,6 @@ f, X = spectrum(np.fft.ifftshift(x), fs)
 sel = np.abs(f) <= 10
 assert np.max(np.abs(X[sel] - 1.0 * np.sinc(f[sel] * 1.0))) < 2e-2
 assert np.abs(X[np.argmin(np.abs(f - 1.0))]) < 2e-2
-print("Spectrum of the rectangle matches T*sinc(fT).")
 
 # %% [markdown]
 # Halving $T$ doubles the bandwidth. Signalling fast with one carrier needs a wide spectrum, and OFDM avoids exactly that.
@@ -310,10 +326,10 @@ def plot_iq(I=1.0, Q=-1.0):
     finish(fig)
 
 
-plot_iq()
+_ = plot_iq()
 
 # %% tags=["interactive"]
-_ = interact(plot_iq,
+_ = interact(_noreturn(plot_iq),
              I=FloatSlider(value=1.0, min=-3, max=3, step=0.5, continuous_update=False, description="I"),
              Q=FloatSlider(value=-1.0, min=-3, max=3, step=0.5, continuous_update=False, description="Q"))
 
@@ -341,7 +357,7 @@ def plot_orthogonality():
     finish(fig)
 
 
-plot_orthogonality()
+_ = plot_orthogonality()
 
 # %% [markdown]
 # **Recovering I and Q in practice.** A receiver gets only $s(t) = I\cos(2\pi f_0 t) - Q\sin(2\pi f_0 t)$. It multiplies $s(t)$ once by $\cos(2\pi f_0 t)$ and once by $-\sin(2\pi f_0 t)$ (coherent demodulation: the receiver knows $f_0$ and the phase). With $\cos^2 x = \tfrac12(1+\cos 2x)$ and $\sin x\cos x = \tfrac12\sin 2x$ the two products expand completely to
@@ -364,14 +380,14 @@ def plot_iq_recovery(I=1.0, Q=-1.0):
     means = [float(p.mean()) for p in prods]
     I_hat, Q_hat = 2 * means[0], 2 * means[1]
     show = t <= 0.4
-    fig = plt.figure(figsize=(10, 11))
+    fig = plt.figure(figsize=(7.4, 11))
 
     def arrow(p0, p1):
         fig.add_artist(FancyArrowPatch(p0, p1, transform=fig.transFigure, arrowstyle="-|>",
-                                       mutation_scale=20, color="k", linewidth=1.5))
+                                       mutation_scale=18, color="k", linewidth=1.5))
 
     fig.text(0.5, 0.975, r"received signal  $s(t) = I\cos(2\pi f_0 t) - Q\sin(2\pi f_0 t)$"
-             + f"   (I = {I:g}, Q = {Q:g})", ha="center", va="center", fontsize=12)
+             + f"   (I = {I:g}, Q = {Q:g})", ha="center", va="center", fontsize=11)
     a_s = fig.add_axes([0.2, 0.855, 0.6, 0.085])
     a_s.plot(t[show], s[show], color="tab:green")
     a_s.set_ylim(-4.8, 4.8)
@@ -380,17 +396,17 @@ def plot_iq_recovery(I=1.0, Q=-1.0):
     a_s.grid(True)
 
     cols = (
-        (0.08, r"multiply by $\cos(2\pi f_0 t)$", "tab:blue", 0, "I", I, I_hat,
+        (0.11, r"multiply by $\cos(2\pi f_0 t)$", "tab:blue", 0, "I", I, I_hat,
          r"$\frac{1}{2}\left(I + I\cos(4\pi f_0 t) - Q\sin(4\pi f_0 t)\right)$"),
-        (0.57, r"multiply by $-\sin(2\pi f_0 t)$", "tab:orange", 1, "Q", Q, Q_hat,
+        (0.61, r"multiply by $-\sin(2\pi f_0 t)$", "tab:orange", 1, "Q", Q, Q_hat,
          r"$\frac{1}{2}\left(Q - Q\cos(4\pi f_0 t) - I\sin(4\pi f_0 t)\right)$"),
     )
     for x0, head, color, k, name, true, hat, expr in cols:
         xc = x0 + 0.17
         arrow((0.35 + 0.3 * k, 0.822), (xc, 0.793))
-        fig.text(xc, 0.775, head, ha="center", va="center", fontsize=12, fontweight="bold")
+        fig.text(xc, 0.775, head, ha="center", va="center", fontsize=11, fontweight="bold")
         fig.text(xc, 0.74, "coherent demodulation:", ha="center", va="center", fontsize=9)
-        fig.text(xc, 0.705, expr, ha="center", va="center", fontsize=15)
+        fig.text(xc, 0.705, expr, ha="center", va="center", fontsize=11)
         ax = fig.add_axes([x0, 0.52, 0.34, 0.15])
         ax.plot(t[show], prods[k][show], color=color, label="product")
         ax.axhline(means[k], color="k", linestyle="--", label=f"mean = {means[k] + 0.0:.2f} V")
@@ -400,7 +416,7 @@ def plot_iq_recovery(I=1.0, Q=-1.0):
         ax.legend(loc="upper right", fontsize=8, ncol=2)
         ax.grid(True)
         arrow((xc, 0.475), (xc, 0.40))
-        fig.text(xc + 0.01, 0.445, "low-pass filter\n(average over whole periods)",
+        fig.text(xc + 0.015, 0.4375, "low-pass filter\n(average over\nwhole periods)",
                  ha="left", va="center", fontsize=9)
         ax2 = fig.add_axes([x0, 0.20, 0.34, 0.15])
         ax2.plot(t[show], np.full(show.sum(), means[k]), color=color, linewidth=2)
@@ -410,33 +426,35 @@ def plot_iq_recovery(I=1.0, Q=-1.0):
         ax2.grid(True)
         fig.text(xc, 0.125,
                  rf"${name}/2 = {means[k] + 0.0:.2f}$  $\to$  $\times 2$  $\to$  ${name}_{{rec}} = {hat + 0.0:.2f}$",
-                 ha="center", va="center", fontsize=12)
-        fig.text(xc, 0.085, f"true {name} = {true:g}", ha="center", va="center", fontsize=12,
+                 ha="center", va="center", fontsize=11)
+        fig.text(xc, 0.085, f"true {name} = {true:g}", ha="center", va="center", fontsize=11,
                  color="tab:green" if abs(hat - true) < 1e-6 else "tab:red")
     finish(fig)
     return I_hat, Q_hat
 
 
-plot_iq_recovery()
+_ = plot_iq_recovery()
 
 # %% tags=["interactive"]
-_ = interact(plot_iq_recovery,
+_ = interact(_noreturn(plot_iq_recovery),
              I=FloatSlider(value=1.0, min=-3, max=3, step=0.5, continuous_update=False, description="I"),
              Q=FloatSlider(value=-1.0, min=-3, max=3, step=0.5, continuous_update=False, description="Q"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 for I_, Q_ in ((1, -1), (-3, 2.5), (2, 0.5), (0, 0)):
     I_hat, Q_hat = plot_iq_recovery(I_, Q_)
     assert abs(I_hat - I_) < 1e-6 and abs(Q_hat - Q_) < 1e-6
-print("I and Q are recovered from s(t) with their signs.")
 
 # %% [markdown]
 # ### 2.3 Fourier analysis of the real signal
 #
-# The transmitted $s(t) = I\cos(2\pi f_0 t) - Q\sin(2\pi f_0 t)$ is real, so its spectrum has two lines, at $+f_0$ and $-f_0$, each of height $A/2$ with $A = \sqrt{I^2+Q^2}$.
-# The phase of the line at $+f_0$ is $\varphi = \mathrm{atan2}(Q, I)$ (the line at $-f_0$ has $-\varphi$). So **one frequency carries one complex amplitude $I + jQ$, i.e. two numbers**: magnitude and phase of a single spectral line.
-# The line at $+f_0$ has the value $(I + jQ)/2$.
+# The transmitted $s(t) = I\cos(2\pi f_0 t) - Q\sin(2\pi f_0 t)$ is real. Its Fourier transform $S(f)$ is complex and has two lines, at $+f_0$ and $-f_0$:
+#
+# $$S(+f_0) = \tfrac12 (I + jQ), \qquad S(-f_0) = \tfrac12 (I - jQ) = S^*(+f_0).$$
+#
+# A magnitude plot alone cannot show the phase, so the plot shows both: the **magnitude** $|S(f)|$ (both lines of height $A/2$ with $A = \sqrt{I^2+Q^2}$) and the **phase** $\arg S(f)$ ($+\varphi$ at $+f_0$ and $-\varphi$ at $-f_0$, with $\varphi = \mathrm{atan2}(Q, I)$).
+# Magnitude and phase together give back $I + jQ$: **one frequency carries one complex amplitude, i.e. two numbers.**
+# The bottom right panel shows the same lines as real and imaginary part. For every real signal $S(-f) = S^*(f)$ (conjugate symmetry): the real part is mirrored, the imaginary part flips sign.
 
 # %%
 def plot_signal_spectrum(I=1.0, Q=-1.0):
@@ -445,38 +463,65 @@ def plot_signal_spectrum(I=1.0, Q=-1.0):
     t = np.arange(1000) / fs
     s = I * np.cos(2 * np.pi * f0 * t) - Q * np.sin(2 * np.pi * f0 * t)
     f, X = spectrum(s, fs)
-    sel = np.abs(f) <= 15
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9, 3.8), constrained_layout=True)
+    X = X / (len(t) / fs)  # line values instead of V s
+    fl = np.array([-f0, f0])
+    Xl = np.array([X[np.argmin(np.abs(f - v))] for v in fl])
+    Xl = np.where(np.abs(Xl) < 1e-9, 0, Xl)
+    ticks = ([-f0, 0, f0], [f"$-f_0$ = {-f0:g}", "0", f"$f_0$ = {f0:g}"])
+    fig, axes = plt.subplots(2, 2, figsize=(9, 6.5), constrained_layout=True)
+    (a1, a2), (a3, a4) = axes
     a1.plot(t, s, color="tab:green")
+    a1.set_xlim(0, 1)
     a1.set_ylim(-4.5, 4.5)
     a1.set_xlabel("time (s)")
     a1.set_ylabel("amplitude (V)")
-    a1.set_title(f"$s(t)$ with I = {I:g}, Q = {Q:g}", fontsize=10)
-    a1.grid(True)
-    a2.stem(f[sel], np.abs(X[sel]))
-    a2.set_xlim(-15, 15)
+    a1.set_title(f"(a) $s(t)$ with I = {I:g}, Q = {Q:g}", fontsize=10)
+    a2.stem(fl, np.abs(Xl), basefmt=" ")
+    for v, m in zip(fl, np.abs(Xl)):
+        a2.annotate(f"{m:.2f}", (v, m), textcoords="offset points", xytext=(6, 2), fontsize=9)
     a2.set_ylim(0, 2.6)
-    a2.set_xticks([-f0, 0, f0])
-    a2.set_xticklabels([f"$-f_0$ = {-f0:g}", "0", f"$f_0$ = {f0:g}"])
-    a2.set_xlabel("frequency (Hz)")
-    a2.set_ylabel("magnitude (V)")
-    label = rf"$A/2$ = {A / 2:.2f}" + "\n" + (rf"$\varphi$ = {np.degrees(phi):.0f}°" if A > 1e-9 else "phase undefined")
-    a2.annotate(label, (f0, A / 2), textcoords="offset points", xytext=(8, 4), fontsize=9)
-    a2.set_title("magnitude spectrum: lines of height $A/2$", fontsize=10)
-    a2.grid(True)
+    a2.set_ylabel("magnitude |S(f)| (V)")
+    a2.set_title(f"(b) magnitude: two lines of height A/2 = {A / 2:.2f} V", fontsize=10)
+    has_phase = A > 1e-9
+    ph = np.angle(Xl) if has_phase else np.zeros(2)
+    a3.stem(fl, ph, linefmt="C3-", markerfmt="C3o", basefmt=" ")
+    if has_phase:
+        for v, p in zip(fl, ph):
+            a3.annotate(rf"{p:+.2f} rad ({np.degrees(p):+.0f}°)", (v, p), textcoords="offset points",
+                        xytext=(6, 6 if p >= 0 else -14), fontsize=9)
+        a3.set_title(rf"(c) phase: $+\varphi$ at $+f_0$, $-\varphi$ at $-f_0$, $\varphi$ = {phi:.2f} rad", fontsize=10)
+    else:
+        a3.set_title("(c) phase: undefined for I = Q = 0", fontsize=10)
+    a3.set_ylim(-np.pi * 1.15, np.pi * 1.15)
+    a3.set_yticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+    a3.set_yticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
+    a3.set_ylabel("phase arg S(f) (rad)")
+    off = 0.35
+    a4.stem(fl - off, Xl.real, linefmt="C0-", markerfmt="C0o", basefmt=" ", label="Re S(f)")
+    a4.stem(fl + off, Xl.imag, linefmt="C1-", markerfmt="C1s", basefmt=" ", label="Im S(f)")
+    a4.set_ylim(-2, 2)
+    a4.set_ylabel("Re / Im of S(f) (V)")
+    a4.set_title("(d) real and imaginary part: Im flips sign at $-f_0$", fontsize=10)
+    a4.legend(loc="upper left", fontsize=8)
+    for ax in (a2, a3, a4):
+        ax.axhline(0, color="k", linewidth=0.8)
+        ax.set_xlim(-10, 10)
+        ax.set_xticks(*ticks)
+        ax.set_xlabel("frequency (Hz)")
+    for ax in axes.ravel():
+        ax.grid(True)
     finish(fig)
     return A / 2, phi
 
 
-plot_signal_spectrum()
+_ = plot_signal_spectrum()
 
 # %% tags=["interactive"]
-_ = interact(plot_signal_spectrum,
+_ = interact(_noreturn(plot_signal_spectrum),
              I=FloatSlider(value=1.0, min=-3, max=3, step=0.5, continuous_update=False, description="I"),
              Q=FloatSlider(value=-1.0, min=-3, max=3, step=0.5, continuous_update=False, description="Q"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 f0, fs = 5.0, 1000.0
 t = np.arange(1000) / fs
 for I_, Q_ in ((1, -1), (-3, 2.5), (2, 0.5)):
@@ -485,7 +530,6 @@ for I_, Q_ in ((1, -1), (-3, 2.5), (2, 0.5)):
     line = X[np.argmin(np.abs(f - f0))]
     assert abs(line - (I_ + 1j * Q_) / 2) < 1e-9
     assert abs(abs(line) - np.hypot(I_, Q_) / 2) < 1e-9
-print("The line at +f0 equals (I + jQ)/2: height A/2, phase atan2(Q, I).")
 
 # %% [markdown]
 # ### 2.4 Amplitude and phase
@@ -512,22 +556,20 @@ def plot_amp_phase(I=1.0, Q=-1.0):
     finish(fig)
 
 
-plot_amp_phase()
+_ = plot_amp_phase()
 
 # %% tags=["interactive"]
-_ = interact(plot_amp_phase,
+_ = interact(_noreturn(plot_amp_phase),
              I=FloatSlider(value=1.0, min=-3, max=3, step=0.5, continuous_update=False, description="I"),
              Q=FloatSlider(value=-1.0, min=-3, max=3, step=0.5, continuous_update=False, description="Q"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 t = np.linspace(0, 1, 1000, endpoint=False)
 for I_, Q_ in ((1, -1), (-3, 2.5), (0, 2), (-2, -2)):
     A_, phi_ = np.hypot(I_, Q_), np.arctan2(Q_, I_)
     lhs = I_ * np.cos(2 * np.pi * 5 * t) - Q_ * np.sin(2 * np.pi * 5 * t)
     rhs = A_ * np.cos(2 * np.pi * 5 * t + phi_)
     assert np.max(np.abs(lhs - rhs)) < 1e-12
-print("I cos - Q sin = A cos(2 pi f0 t + phi) holds.")
 
 # %% [markdown]
 # ### 2.5 One complex number per symbol
@@ -557,10 +599,10 @@ def plot_constellation(M=4):
     finish(fig)
 
 
-plot_constellation()
+_ = plot_constellation()
 
 # %% tags=["interactive"]
-_ = interact(plot_constellation,
+_ = interact(_noreturn(plot_constellation),
              M=Dropdown(options=[4, 16, 64], value=4, description="M"))
 
 # %% tags=["hidden-test"]
@@ -587,58 +629,75 @@ plt.close("all")
 #
 # An infinitely long sine wave, which does not exist in reality, has a single Dirac pulse as its Fourier transform: $\cos(2\pi f_0 t) \;\longleftrightarrow\; \tfrac{1}{2}\big[\delta(f-f_0) + \delta(f+f_0)\big]$.
 # For a complex carrier the spectrum is just one pulse: $e^{j 2\pi f_0 t} \;\longleftrightarrow\; \delta(f-f_0)$.
+# A cosine is even, so its two Diracs are real and point the same way. A sine is odd, $\sin(2\pi f_0 t) \;\longleftrightarrow\; \tfrac{1}{2j}\big[\delta(f-f_0) - \delta(f+f_0)\big]$: antisymmetric Diracs with the common factor $\tfrac{1}{2j}$, so purely imaginary. The bottom row draws them in units of $\tfrac{1}{2j}$, as textbooks do (up at $+f_0$, down at $-f_0$).
+# Since $\tfrac{1}{2j} = -\tfrac{j}{2}$, the imaginary part has the opposite signs: $-\tfrac12$ at $+f_0$ and $+\tfrac12$ at $-f_0$.
 # Reality, where the wave is cut off by a rectangle, follows in 3.2.
 
 # %%
 def plot_infinite_sine(f0=5.0):
     t = np.linspace(-1.0, 1.0, 2001)
-    x = np.cos(2 * np.pi * f0 * t)
     inner = np.abs(t) <= 0.6
-    fig, (a1, am, a2) = plt.subplots(1, 3, figsize=(9, 3.5), gridspec_kw=dict(width_ratios=[1, 0.18, 1]),
-                                     constrained_layout=True)
-    a1.plot(t[inner], x[inner], color="C0", linewidth=1.5)
-    for side in (t <= -0.6, t >= 0.6):
-        a1.plot(t[side], x[side], "--", color="C0", alpha=0.3, linewidth=1.5)
-    a1.annotate("", xy=(-0.98, 1.45), xytext=(-0.5, 1.45), arrowprops=dict(arrowstyle="->", color="gray"))
-    a1.annotate("", xy=(0.98, 1.45), xytext=(0.5, 1.45), arrowprops=dict(arrowstyle="->", color="gray"))
-    a1.text(0, 1.45, "... continues forever ...", ha="center", va="center", fontsize=8, color="gray")
-    a1.set_xlim(-1, 1)
-    a1.set_ylim(-1.3, 1.7)
-    a1.set_xlabel("time (s)")
-    a1.set_ylabel("amplitude (V)")
-    a1.set_title("Infinitely long sine wave")
-    a1.grid(True)
-    am.axis("off")
-    am.set_xlim(0, 1)
-    am.set_ylim(0, 1)
-    am.annotate("", xy=(1, 0.5), xytext=(0, 0.5), arrowprops=dict(arrowstyle="-|>", lw=2, color="k"))
-    am.text(0.5, 0.58, "FT", ha="center", va="bottom", fontsize=11)
+    ticks = ([-f0, 0, f0], [f"$-f_0$ = {-f0:g}", "0", f"$f_0$ = {f0:g}"])
+    fig, axes = plt.subplots(2, 3, figsize=(9, 6.2), gridspec_kw=dict(width_ratios=[1, 0.18, 1]),
+                             constrained_layout=True)
+    sine_weights = (-1.0, 1.0)
+    rows = (
+        (np.cos(2 * np.pi * f0 * t), r"infinitely long cosine $\cos(2\pi f_0 t)$", (0.5, 0.5),
+         (r"$\frac{1}{2}\delta(f+f_0)$", r"$\frac{1}{2}\delta(f-f_0)$"), "C3",
+         "X(f): weight of the pulse (V s)",
+         r"Fourier transform: $\frac{1}{2}[\delta(f-f_0) + \delta(f+f_0)]$", 0.85),
+        (np.sin(2 * np.pi * f0 * t), r"infinitely long sine $\sin(2\pi f_0 t)$", sine_weights,
+         (r"$-\frac{1}{2j}$", r"$+\frac{1}{2j}$"), "C1",
+         "X(f) in units of 1/(2j) (V s)",
+         r"Fourier transform: $\frac{1}{2j}[\delta(f-f_0) - \delta(f+f_0)]$", 1.7),
+    )
     lines = (-f0, f0)
-    for fl in lines:
-        a2.annotate("", xy=(fl, 0.5), xytext=(fl, 0), arrowprops=dict(arrowstyle="-|>", lw=2, color="C3"))
-    a2.text(f0, 0.56, r"$\frac{1}{2}\delta(f-f_0)$", ha="center", va="bottom", fontsize=11)
-    a2.text(-f0, 0.56, r"$\frac{1}{2}\delta(f+f_0)$", ha="center", va="bottom", fontsize=11)
-    a2.set_xlim(-10, 10)
-    a2.set_ylim(0, 0.8)
-    a2.set_xticks([-f0, 0, f0])
-    a2.set_xticklabels([f"$-f_0$ = {-f0:g}", "0", f"$f_0$ = {f0:g}"])
-    a2.set_xlabel("frequency (Hz)")
-    a2.set_ylabel("weight of the pulse (V s)")
-    a2.set_title("Fourier transform: Dirac pulse")
-    a2.grid(True)
+    for (a1, am, a2), (x, title, weights, labels, color, ylabel, ftitle, ymax) in zip(axes, rows):
+        a1.plot(t[inner], x[inner], color="C0", linewidth=1.5)
+        for side in (t <= -0.6, t >= 0.6):
+            a1.plot(t[side], x[side], "--", color="C0", alpha=0.3, linewidth=1.5)
+        a1.annotate("", xy=(-0.98, 1.45), xytext=(-0.5, 1.45), arrowprops=dict(arrowstyle="->", color="gray"))
+        a1.annotate("", xy=(0.98, 1.45), xytext=(0.5, 1.45), arrowprops=dict(arrowstyle="->", color="gray"))
+        a1.text(0, 1.45, "... continues forever ...", ha="center", va="center", fontsize=8, color="gray")
+        a1.set_xlim(-1, 1)
+        a1.set_ylim(-1.3, 1.7)
+        a1.set_xlabel("time (s)")
+        a1.set_ylabel("amplitude (V)")
+        a1.set_title(title, fontsize=10)
+        a1.grid(True)
+        am.axis("off")
+        am.set_xlim(0, 1)
+        am.set_ylim(0, 1)
+        am.annotate("", xy=(1, 0.5), xytext=(0, 0.5), arrowprops=dict(arrowstyle="-|>", lw=2, color="k"))
+        am.text(0.5, 0.58, "FT", ha="center", va="bottom", fontsize=11)
+        for fl, w, lab in zip(lines, weights, labels):
+            a2.annotate("", xy=(fl, w), xytext=(fl, 0), arrowprops=dict(arrowstyle="-|>", lw=2, color=color))
+            a2.text(fl, w + (0.07 if w > 0 else -0.07) * ymax, lab, ha="center",
+                    va="bottom" if w > 0 else "top", fontsize=11)
+        a2.axhline(0, color="k", linewidth=0.8)
+        a2.set_xlim(-10, 10)
+        a2.set_ylim(-ymax, ymax)
+        a2.set_xticks(*ticks)
+        a2.set_xlabel("frequency (Hz)")
+        a2.set_ylabel(ylabel, fontsize=9)
+        a2.set_title(ftitle, fontsize=10)
+        a2.grid(True)
     finish(fig)
-    return lines
+    return lines, sine_weights
 
 
-plot_infinite_sine()
+_ = plot_infinite_sine()
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 t_long = np.arange(0, 200, 0.01)
 f_long, X_long = spectrum(np.cos(2 * np.pi * 5.0 * t_long), 100.0)
 f_peak = f_long[f_long > 0][np.argmax(np.abs(X_long[f_long > 0]))]
-assert np.isclose(f_peak, 5.0) and plot_infinite_sine(5.0) == (-5.0, 5.0)
-print(f"A very long 5 Hz cosine has its spectral peak at {f_peak:g} Hz, the position of the Dirac pulse.")
+assert np.isclose(f_peak, 5.0) and plot_infinite_sine(5.0) == ((-5.0, 5.0), (-1.0, 1.0))
+f_long, S_long = spectrum(np.sin(2 * np.pi * 5.0 * t_long), 100.0)
+i_pos, i_neg = np.argmin(np.abs(f_long - 5.0)), np.argmin(np.abs(f_long + 5.0))
+S_pos, S_neg = S_long[i_pos] / (len(t_long) / 100.0), S_long[i_neg] / (len(t_long) / 100.0)
+assert np.isclose(S_pos, -0.5j, atol=1e-3) and np.isclose(S_neg, 0.5j, atol=1e-3)
+assert np.isclose(S_pos * 2j, 1.0, atol=2e-3) and np.isclose(S_neg * 2j, -1.0, atol=2e-3)
 
 # %% [markdown]
 # Several carriers behave the same way: take three at 2, 5 and 8 Hz with amplitudes 1, 0.6 and 0.6.
@@ -674,7 +733,7 @@ def plot_ideal_carriers():
     finish(fig)
 
 
-plot_ideal_carriers()
+_ = plot_ideal_carriers()
 
 # %% [markdown]
 # ### 3.2 Reality: symbols change every T
@@ -715,10 +774,10 @@ def plot_gated_carrier(T=1.0):
     finish(fig)
 
 
-plot_gated_carrier()
+_ = plot_gated_carrier()
 
 # %% tags=["interactive"]
-_ = interact(plot_gated_carrier,
+_ = interact(_noreturn(plot_gated_carrier),
              T=FloatSlider(value=1.0, min=0.2, max=2.0, step=0.1, continuous_update=False, description="T (s)"))
 
 # %% [markdown]
@@ -753,15 +812,14 @@ def plot_subcarrier_sincs(n_carriers=5, spacing=1.0):
     finish(fig)
 
 
-plot_subcarrier_sincs()
+_ = plot_subcarrier_sincs()
 
 # %% tags=["interactive"]
-_ = interact(plot_subcarrier_sincs,
+_ = interact(_noreturn(plot_subcarrier_sincs),
              n_carriers=IntSlider(value=5, min=1, max=12, step=1, continuous_update=False, description="n_carriers"),
              spacing=FloatSlider(value=1.0, min=0.5, max=2.0, step=0.1, continuous_update=False, description="spacing (1/T)"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 def _leakage(n, spacing):
     k = np.arange(n)
     d = np.abs(np.sinc((k[:, None] - k[None, :]) * spacing))
@@ -771,7 +829,128 @@ def _leakage(n, spacing):
 
 assert _leakage(5, 1.0) < 1e-12
 assert _leakage(5, 0.7) > 0.1
-print("Spacing 1/T: no leakage. Spacing 0.7/T: clear leakage.")
+
+# %% [markdown]
+# **The same in time.** Below, the subcarriers $\sin(2\pi k t/T)$ for $k = 1, 2, \dots$ over one symbol of length $T$, one per row, with their sum at the bottom.
+# Every subcarrier fits an integer number of periods ($k$) into $T$; the shaded bands mark the individual periods (one positive and one negative lobe each). So they all start and end at zero at the symbol boundaries and meet again at $T/2$ (dashed lines).
+# Not every zero crossing is shared (dots mark each carrier's own zeros). The key property is the integer number of periods: it makes the integral of the product of two different subcarriers over $T$ exactly zero, which is why they are orthogonal over $T$.
+#
+# In the interactive version below you can also give every carrier its own symbol: carrier $k$ then sends $x_k(t) = I_k\cos(2\pi k t/T) - Q_k\sin(2\pi k t/T)$ (the default $I_k = 0$, $Q_k = -1$ is the pure sine above).
+# With any I and Q, each carrier still contains exactly $k$ full periods in $T$; only its zeros shift with the phase. The integer number of periods is all that orthogonality needs, so the carriers stay orthogonal.
+# The sum row is what an OFDM symbol looks like in time.
+
+# %%
+def plot_subcarrier_time(n_carriers=4, I1=0, Q1=-1, I2=0, Q2=-1, I3=0, Q3=-1, I4=0, Q4=-1, I5=0, Q5=-1):
+    T = 1.0
+    t = np.linspace(0, T, 1000)
+    iq = ((I1, Q1), (I2, Q2), (I3, Q3), (I4, Q4), (I5, Q5))[:n_carriers]
+    rows = [I * np.cos(2 * np.pi * k * t / T) - Q * np.sin(2 * np.pi * k * t / T)
+            for k, (I, Q) in enumerate(iq, start=1)]
+    total = np.sum(rows, axis=0)
+    amax = max(1.0, max(np.abs(x).max() for x in rows))
+
+    def zero_crossings(x):
+        """Zeros of the sampled waveform: exact zero samples plus linear interpolation at sign changes."""
+        a = np.abs(x).max()
+        if a < 1e-12:
+            return np.array([])
+        x = np.where(np.abs(x) < 1e-9 * a, 0.0, x)
+        i = np.flatnonzero(x[:-1] * x[1:] < 0)
+        between = t[i] - x[i] * (t[i + 1] - t[i]) / (x[i + 1] - x[i])
+        return np.sort(np.concatenate([t[x == 0], between]))
+
+    fig, axes = plt.subplots(n_carriers + 1, 1, figsize=(9, 1.3 * (n_carriers + 1) + 0.6), sharex=True,
+                             constrained_layout=True)
+    for row, (ax, x, (I, Q)) in enumerate(zip(axes[:-1], rows, iq)):
+        k = row + 1
+        zeros = zero_crossings(x)
+        for p in range(k):
+            ax.axvspan(p * T / k, (p + 1) * T / k, color=f"C{row}", alpha=0.12 if p % 2 == 0 else 0.04,
+                       linewidth=0)
+            ax.text((p + 0.5) * T / k, -1.2 * amax, f"period {p + 1}" if k <= 3 else f"{p + 1}", ha="center",
+                    va="bottom", fontsize=7, color=f"C{row}")
+        ax.plot(t, x, color=f"C{row}")
+        ax.plot(zeros, np.zeros_like(zeros), "o", color=f"C{row}", markersize=4)
+        ax.set_ylim(-1.35 * amax, 1.3 * amax)
+        ax.set_ylabel("ampl. (V)")
+        ax.set_title(f"k = {k}, I = {I:g}, Q = {Q:g}: {k} full period{'s' if k > 1 else ''} in T, "
+                     f"frequency {k / T:g} Hz", loc="left", fontsize=9)
+    tmax = np.abs(total).max() if np.abs(total).max() > 1e-9 else 1.0
+    axes[-1].plot(t, total, "k")
+    axes[-1].set_ylim(-1.15 * tmax, 1.15 * tmax)
+    axes[-1].set_ylabel("ampl. (V)")
+    axes[-1].set_title("sum of all subcarriers (one OFDM symbol in time)", loc="left", fontsize=9)
+    marks = (0, T / 2, T) if all(I == 0 for I, _ in iq) else (0, T)
+    for ax in axes:
+        for ts in marks:
+            ax.axvline(ts, color="gray", linestyle="--", linewidth=1)
+        ax.axhline(0, color="k", linewidth=0.6)
+        ax.grid(True, axis="y")
+    axes[-1].set_xlim(0, T)
+    axes[-1].set_xticks([0, T / 4, T / 2, 3 * T / 4, T])
+    axes[-1].set_xlabel("time (s), one symbol T = 1 s")
+    finish(fig)
+    return t, rows, total
+
+
+_ = plot_subcarrier_time()
+
+# %% tags=["interactive"]
+n_slider = IntSlider(value=4, min=2, max=5, step=1, continuous_update=False, description="n_carriers")
+iq_sliders, iq_rows = {}, []
+for k_ in range(1, 6):
+    for name, value in (("I", 0), ("Q", -1)):
+        iq_sliders[f"{name}{k_}"] = IntSlider(value=value, min=-3, max=3, step=1, continuous_update=False,
+                                              description=name, layout=Layout(width="260px"))
+    iq_rows.append(HBox([Label(f"Carrier {k_}:", layout=Layout(width="80px")),
+                         iq_sliders[f"I{k_}"], iq_sliders[f"Q{k_}"]]))
+
+
+def show_iq_rows(change=None):
+    for k_, row_ in enumerate(iq_rows, start=1):
+        row_.layout.display = "" if k_ <= n_slider.value else "none"
+
+
+n_slider.observe(show_iq_rows, names="value")
+show_iq_rows()
+out = interactive_output(_noreturn(plot_subcarrier_time), dict(n_carriers=n_slider, **iq_sliders))
+display(VBox([n_slider] + iq_rows), out)
+
+# %% tags=["hidden-test"]
+tt = np.arange(4000) / 4000
+for k1 in range(1, 6):
+    for k2 in range(1, 6):
+        ip = np.mean(np.sin(2 * np.pi * k1 * tt) * np.sin(2 * np.pi * k2 * tt))
+        assert np.isclose(ip, 0.5 if k1 == k2 else 0.0, atol=1e-12)
+    assert np.allclose(np.sin(2 * np.pi * k1 * np.array([0, 0.5, 1.0])), 0, atol=1e-12)
+t_sc, rows_sc, total_sc = plot_subcarrier_time(5)
+assert np.isclose(t_sc[0], 0.0) and np.isclose(t_sc[-1], 1.0) and len(rows_sc) == 5
+for k_sc, x_sc in enumerate(rows_sc, start=1):
+    np.testing.assert_allclose(x_sc, np.sin(2 * np.pi * k_sc * t_sc), atol=1e-12)
+    s_sc = np.sign(x_sc[1:-1])
+    s_sc = s_sc[s_sc != 0]
+    assert np.count_nonzero(np.diff(s_sc)) == 2 * k_sc - 1
+iq_cases = (
+    (2, dict(I1=3, Q1=-3, I2=-3, Q2=3)),
+    (5, dict(I1=-3, Q1=-3, I2=3, Q2=3, I3=0, Q3=0, I4=3, Q4=0, I5=-1, Q5=2)),
+    (4, dict(I1=1, Q1=0, I2=-1, Q2=3, I3=2, Q3=-2, I4=0, Q4=1)),
+)
+for n_sc, kw_sc in iq_cases:
+    t_sc, rows_sc, total_sc = plot_subcarrier_time(n_sc, **kw_sc)
+    assert len(rows_sc) == n_sc
+    np.testing.assert_allclose(total_sc, np.sum(rows_sc, axis=0), atol=1e-12)
+    dt_sc = t_sc[1] - t_sc[0]
+    for a_ in range(n_sc):
+        I_a, Q_a = kw_sc.get(f"I{a_ + 1}", 0), kw_sc.get(f"Q{a_ + 1}", -1)
+        np.testing.assert_allclose(rows_sc[a_], I_a * np.cos(2 * np.pi * (a_ + 1) * t_sc)
+                                   - Q_a * np.sin(2 * np.pi * (a_ + 1) * t_sc), atol=1e-12)
+        for b_ in range(n_sc):
+            ip = np.trapezoid(rows_sc[a_] * rows_sc[b_], dx=dt_sc)
+            if a_ != b_:
+                assert abs(ip) < 1e-9
+            else:
+                assert np.isclose(ip, (I_a ** 2 + Q_a ** 2) / 2, atol=1e-9)
+plt.close("all")
 
 # %% [markdown]
 # ### 3.4 How much bandwidth does this save?
@@ -809,20 +988,18 @@ def plot_fdm_vs_ofdm(n_carriers=8):
     finish(fig)
 
 
-plot_fdm_vs_ofdm()
+_ = plot_fdm_vs_ofdm()
 
 # %% tags=["interactive"]
-_ = interact(plot_fdm_vs_ofdm,
+_ = interact(_noreturn(plot_fdm_vs_ofdm),
              n_carriers=IntSlider(value=8, min=1, max=32, step=1, continuous_update=False, description="n_carriers"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 T, n = 1.0, 8
 k = np.arange(n)
 fdm_band = (k[-1] * 2 / T) + 2 / T
 ofdm_band = (k[-1] * 1 / T) + 2 / T
 assert np.isclose(fdm_band, 16.0) and np.isclose(ofdm_band, 9.0)
-print(f"n = 8, T = 1 s: FDM needs {fdm_band:.1f} Hz, OFDM needs {ofdm_band:.1f} Hz.")
 
 # %% tags=["hidden-test"]
 with warnings.catch_warnings():
@@ -834,6 +1011,10 @@ with warnings.catch_warnings():
     for n_car in (1, 12):
         for sp in (0.5, 2.0):
             plot_subcarrier_sincs(n_car, sp)
+    for n_car in (2, 5):
+        plot_subcarrier_time(n_car)
+        for v_ in (-3, 0, 3):
+            plot_subcarrier_time(n_car, **{f"{c_}{k_}": v_ for c_ in "IQ" for k_ in range(1, 6)})
     for n_car in (1, 32):
         plot_fdm_vs_ofdm(n_car)
 plt.close("all")
@@ -894,14 +1075,13 @@ def plot_ifft_equivalence(n_fft=8):
     finish(fig)
 
 
-plot_ifft_equivalence()
+_ = plot_ifft_equivalence()
 
 # %% tags=["interactive"]
-_ = interact(plot_ifft_equivalence,
+_ = interact(_noreturn(plot_ifft_equivalence),
              n_fft=IntSlider(value=8, min=4, max=64, step=4, continuous_update=False, description="n_fft"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 rng = np.random.default_rng(0)
 N = 8
 X = qam_mod(rng.integers(0, 2, 2 * N), 4)
@@ -910,7 +1090,6 @@ for n in range(N):
     for k in range(N):
         x_loop[n] += X[k] * np.exp(2j * np.pi * k * n / N) / N
 np.testing.assert_allclose(x_loop, np.fft.ifft(X), atol=1e-12)
-print("The double loop and np.fft.ifft agree.")
 
 # %% [markdown]
 # ### 4.3 Why the FFT matters
@@ -936,7 +1115,7 @@ def plot_complexity():
     finish(fig)
 
 
-plot_complexity()
+_ = plot_complexity()
 
 # %% [markdown]
 # ### 4.4 The transmitter in one picture
@@ -982,7 +1161,7 @@ def plot_tx_block_diagram():
     finish(fig)
 
 
-plot_tx_block_diagram()
+_ = plot_tx_block_diagram()
 
 # %% tags=["hidden-test"]
 with warnings.catch_warnings():
@@ -1059,20 +1238,18 @@ def plot_link(n_fft=64, M=4, snr_db=30):
     finish(fig)
 
 
-plot_link()
+_ = plot_link()
 
 # %% tags=["interactive"]
-_ = interact(plot_link,
+_ = interact(_noreturn(plot_link),
              n_fft=Dropdown(options=[16, 64, 256], value=64, description="n_fft"),
              M=Dropdown(options=[4, 16, 64], value=4, description="M"),
              snr_db=FloatSlider(value=30, min=0, max=40, step=1, continuous_update=False, description="SNR (dB)"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 assert run_link()["ber"] == 0.0
 assert run_link(M=64)["ber"] == 0.0
 assert run_link(M=16, snr_db=5)["ber"] > 0
-print("Noise-free links are error-free; 16-QAM at 5 dB SNR makes errors.")
 
 # %% [markdown]
 # ## 6. Why OFDM wins: multipath and the cyclic prefix
@@ -1120,29 +1297,27 @@ def plot_multipath(use_cp=True, equalize=True, echo_gain=0.5):
     finish(fig)
 
 
-plot_multipath(use_cp=False)
+_ = plot_multipath(use_cp=False)
 
 # %% [markdown]
 # Above, the prefix is off but the equaliser is on: the points are smeared into clouds because each symbol is disturbed by the echo of the previous one, and no per-subcarrier division can undo that.
 # Below, the prefix is on (the default): the points sit exactly on the grid again. Use the controls to try all four combinations.
 
 # %%
-plot_multipath()
+_ = plot_multipath()
 
 # %% tags=["interactive"]
-_ = interact(plot_multipath,
+_ = interact(_noreturn(plot_multipath),
              use_cp=Checkbox(value=True, description="use_cp"),
              equalize=Checkbox(value=True, description="equalize"),
              echo_gain=FloatSlider(value=0.5, min=0.0, max=0.9, step=0.1, continuous_update=False, description="echo_gain"))
 
-# %%
-# Sanity check
+# %% tags=["hidden-test"]
 h = (1.0, 0.0, 0.0, 0.5)
 with_cp = run_link(M=16, n_cp=16, channel=h, equalize=True)
 without_cp = run_link(M=16, n_cp=0, channel=h, equalize=True)
 assert with_cp["ber"] == 0.0 and with_cp["evm"] < 1e-10
 assert without_cp["evm"] > 1000 * with_cp["evm"] and without_cp["evm"] > 0.05
-print(f"EVM with prefix: {with_cp['evm']:.1e}, without prefix: {without_cp['evm']:.2f}")
 
 # %% [markdown]
 # ## 7. Summary
